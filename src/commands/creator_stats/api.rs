@@ -61,8 +61,11 @@ impl TwitchApi {
         let client_secret = self.client_secret.clone();
 
         // Log credential presence for debugging.
-        eprintln!("[TwitchOAuth] Attempting token fetch: client_id present={}, client_secret present={}", 
-            !client_id.is_empty(), !client_secret.is_empty());
+        eprintln!(
+            "[TwitchOAuth] Attempting token fetch: client_id present={}, client_secret present={}",
+            !client_id.is_empty(),
+            !client_secret.is_empty()
+        );
 
         let response = self
             .http
@@ -82,10 +85,7 @@ impl TwitchApi {
                 .text()
                 .await
                 .unwrap_or_else(|_| "<failed to read response>".to_string());
-            return Err(format!(
-                "OAuth token request failed: HTTP {status} - {body}"
-            )
-            .into());
+            return Err(format!("OAuth token request failed: HTTP {status} - {body}").into());
         }
 
         let token_data = response

@@ -206,10 +206,9 @@ fn check_message_filter(
                 }) {
                     return true;
                 }
-                msg.embeds.iter().any(|e| {
-                    e.image.is_some()
-                        || e.thumbnail.is_some()
-                })
+                msg.embeds
+                    .iter()
+                    .any(|e| e.image.is_some() || e.thumbnail.is_some())
             }
             PurgeFilterChoice::User => target_member_id.is_none(),
             PurgeFilterChoice::Contains => substring.is_some(),
@@ -268,16 +267,26 @@ pub async fn purge(
     ctx: Context<'_>,
     #[description = "Number of messages to search backwards"] count: u64,
     #[description = "Filter type"] filter_type: Option<PurgeFilterChoice>,
-    #[description = "User to purge (ID, mention, username, or display name)"] member: Option<String>,
+    #[description = "User to purge (ID, mention, username, or display name)"] member: Option<
+        String,
+    >,
     #[description = "Text substring filter"] substring: Option<String>,
     #[description = "Command prefix (for 'Bot Users' filter)"] prefix: Option<String>,
     #[description = "Protect pinned messages (default: true)"] exclude_pinned: Option<bool>,
-    #[description = "Also purge messages from active and archived threads"] purge_threads: Option<bool>,
-    #[description = "Only purge messages before this message link/ID"] before_message: Option<String>,
+    #[description = "Also purge messages from active and archived threads"] purge_threads: Option<
+        bool,
+    >,
+    #[description = "Only purge messages before this message link/ID"] before_message: Option<
+        String,
+    >,
     #[description = "Only purge messages after this message link/ID"] after_message: Option<String>,
     #[description = "Simulate only (dry run)"] simulate: Option<bool>,
-    #[description = "Use bulk delete (messages under 14 days old, default: true)"] bulk: Option<bool>,
-    #[description = "Delay in seconds between individual deletes (default: 1.5)"] delay: Option<f64>,
+    #[description = "Use bulk delete (messages under 14 days old, default: true)"] bulk: Option<
+        bool,
+    >,
+    #[description = "Delay in seconds between individual deletes (default: 1.5)"] delay: Option<
+        f64,
+    >,
 ) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
 
@@ -326,8 +335,7 @@ pub async fn purge(
     let mut user_breakdown: HashMap<String, u64> = HashMap::new();
 
     // Scan main channel
-    let mut history = serenity::GetMessages::new()
-        .limit(count.min(100) as u8);
+    let mut history = serenity::GetMessages::new().limit(count.min(100) as u8);
     if let Some(before_id) = before_msg_id {
         history = history.before(serenity::MessageId::new(before_id));
     }
@@ -424,8 +432,7 @@ pub async fn purge(
 
     // Scan additional targets (threads)
     for target in &targets {
-        let mut thread_query = serenity::GetMessages::new()
-            .limit(count.min(100) as u8);
+        let mut thread_query = serenity::GetMessages::new().limit(count.min(100) as u8);
         if let Some(before_id) = before_msg_id {
             thread_query = thread_query.before(serenity::MessageId::new(before_id));
         }
@@ -522,7 +529,11 @@ pub async fn purge(
 
         let mut status = format!(
             "🧹 Cleared reactions from **{}** messages.",
-            if is_simulation { to_delete.len() } else { deleted_count as usize }
+            if is_simulation {
+                to_delete.len()
+            } else {
+                deleted_count as usize
+            }
         );
         if is_simulation {
             status.insert_str(0, "[SIMULATION] ");
@@ -634,7 +645,8 @@ pub async fn purge(
 
     let mut report = format!(
         "🧹 **{} {} messages** matching filter criteria.",
-        mode_str, to_delete.len()
+        mode_str,
+        to_delete.len()
     );
     report.push_str(&format!("\nScanned: {}", total_scanned));
     report.push_str(&format!("\nMatched: {}", total_matched));
