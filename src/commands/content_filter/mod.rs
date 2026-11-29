@@ -26,19 +26,15 @@ async fn has_staff_bypass(
     // Message.member is normally present for guild messages, but fetch it if Discord
     // omitted it. If permission data cannot be resolved, fail open rather than
     // risk deleting a staff member's message.
-    let member = if let Some(member) = message.member.as_ref() {
-        member.clone()
-    } else {
-        match guild_id.member(&ctx.http, message.author.id).await {
-            Ok(member) => member,
-            Err(error) => {
-                tracing::warn!(
-                    guild_id = guild_id.get(),
-                    user_id = message.author.id.get(),
-                    "Could not resolve member permissions for content filter: {error}"
-                );
-                return Ok(true);
-            }
+    let member = match guild_id.member(&ctx.http, message.author.id).await {
+        Ok(member) => member,
+        Err(error) => {
+            tracing::warn!(
+                "Could not fetch member {} for content filtering: {}",
+                message.author.id,
+                error
+            );
+            return Ok(false);
         }
     };
 
@@ -138,16 +134,4 @@ pub async fn handle_message(
     }
 
     Ok(false)
-}
-
-pub async fn handle_component(
-    ctx: &serenity::Context,
-    data: &Data,
-    interaction: &serenity::all::ComponentInteraction,
-) -> Result<bool, Error> {
-    if !interaction.data.custom_id.starts_with("filter:") {
-        return Ok(false);
-    }
-
-    management::handle_component(ctx, data, interaction).await
 }

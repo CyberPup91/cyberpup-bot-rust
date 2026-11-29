@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod builder;
+pub mod content_filter;
 pub mod counting;
 pub mod creator_stats;
 pub mod custom_commands;
@@ -44,6 +45,7 @@ pub fn guild() -> Vec<poise::Command<Data, Error>> {
         warnings::management::warnings(),
         warnings::management::warn(),
         admin::admin(),
+        content_filter::management::filter(),
         custom_commands::management::cc_admin(),
         creator_stats::management::creator(),
         greeter::management::greeter(),

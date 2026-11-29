@@ -33,6 +33,7 @@ pub struct Data {
     pub sticky_channels: Arc<RwLock<HashSet<u64>>>,
     pub sticky_locks: Arc<RwLock<HashMap<u64, Arc<Mutex<()>>>>>,
     pub sticky_runtime: Arc<Mutex<StickyRuntime>>,
+    pub content_filter_db: sqlx::SqlitePool,
 }
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -203,6 +204,18 @@ async fn handle_event(
                 return Ok(());
             };
 
+            if let Err(error) =
+                commands::content_filter::handle_message(ctx, data, new_message).await
+            {
+                tracing::warn!("Content filter handler failed: {error}");
+            }
+
+            if let Err(error) =
+                commands::content_filter::handle_message(ctx, data, new_message).await
+            {
+                tracing::warn!("Content filter handler failed: {error}");
+            }
+
             if let Err(error) = commands::vents::handle_message(ctx, data, new_message).await {
                 tracing::warn!("Vents panel sticky handler failed: {error}");
             }
@@ -291,6 +304,7 @@ async fn handle_event(
             let sticky_chans = data.sticky_channels.clone();
             let locks = data.sticky_locks.clone();
             let sticky_runtime = runtime_arc.clone();
+            let content_filter_db = data.content_filter_db.clone();
 
             let (start_tx, start_rx) = oneshot::channel();
 
@@ -319,6 +333,7 @@ async fn handle_event(
                     sticky_channels: sticky_chans,
                     sticky_locks: locks,
                     sticky_runtime: sticky_runtime.clone(),
+                    content_filter_db,
                 };
 
                 if let Err(error) = commands::sticky::stick_message(
@@ -432,6 +447,12 @@ async fn handle_event(
             if commands::custom_commands::handle_component(ctx, data, component).await? {
                 return Ok(());
             }
+            if commands::content_filter::management::handle_component(ctx, data, component).await? {
+                return Ok(());
+            }
+            if commands::content_filter::management::handle_component(ctx, data, component).await? {
+                return Ok(());
+            }
             if commands::vents::handle_component(ctx, data, component).await? {
                 return Ok(());
             }
@@ -529,6 +550,9 @@ async fn main() -> Result<(), Error> {
     let reaction_roles_db =
         sqlx::SqlitePool::connect("sqlite:///app/data/reaction_roles.db?mode=rwc").await?;
     let vents_db = sqlx::SqlitePool::connect("sqlite:///app/data/vents.db?mode=rwc").await?;
+    let content_filter_db =
+        sqlx::SqlitePool::connect("sqlite:///app/data/content_filter.db?mode=rwc").await?;
+    commands::content_filter::database::init_db(&content_filter_db).await?;
     commands::tickets::database::init_db(&tickets_db).await?;
     commands::counting::init_db(&counting_db).await?;
     commands::moderation::init_db(&moderation_db).await?;
@@ -571,6 +595,7 @@ async fn main() -> Result<(), Error> {
         sticky_locks,
         sticky_runtime,
         custom_commands_db,
+        content_filter_db,
     };
 
     let framework = poise::Framework::builder()

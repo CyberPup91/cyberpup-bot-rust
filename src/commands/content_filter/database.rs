@@ -133,9 +133,7 @@ pub async fn set_enabled(
         Category::Emote => "emotes_enabled",
         Category::Text => "text_enabled",
     };
-    let query = format!(
-        "UPDATE content_filter_settings SET {column} = ? WHERE guild_id = ?"
-    );
+    let query = format!("UPDATE content_filter_settings SET {column} = ? WHERE guild_id = ?");
 
     sqlx::query(&query)
         .bind(if enabled { 1_i64 } else { 0_i64 })
@@ -259,7 +257,11 @@ pub async fn contains_id_match(
 
     for row in rows {
         let value: String = row.try_get("normalized")?;
-        if value.parse::<u64>().ok().is_some_and(|id| ids.contains(&id)) {
+        if value
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|id| ids.contains(&id))
+        {
             return Ok(true);
         }
     }

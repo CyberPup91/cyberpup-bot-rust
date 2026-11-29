@@ -28,7 +28,11 @@ fn dashboard_embed(settings: &database::Settings) -> CreateEmbed {
             "Stickers",
             format!(
                 "{} — blocked Discord sticker IDs",
-                if settings.stickers_enabled { "🟢 Enabled" } else { "⚪ Disabled" }
+                if settings.stickers_enabled {
+                    "🟢 Enabled"
+                } else {
+                    "⚪ Disabled"
+                }
             ),
             true,
         )
@@ -36,7 +40,11 @@ fn dashboard_embed(settings: &database::Settings) -> CreateEmbed {
             "Custom emotes",
             format!(
                 "{} — blocked custom emoji IDs",
-                if settings.emotes_enabled { "🟢 Enabled" } else { "⚪ Disabled" }
+                if settings.emotes_enabled {
+                    "🟢 Enabled"
+                } else {
+                    "⚪ Disabled"
+                }
             ),
             true,
         )
@@ -44,7 +52,11 @@ fn dashboard_embed(settings: &database::Settings) -> CreateEmbed {
             "Text",
             format!(
                 "{} — blocked words and phrases",
-                if settings.text_enabled { "🟢 Enabled" } else { "⚪ Disabled" }
+                if settings.text_enabled {
+                    "🟢 Enabled"
+                } else {
+                    "⚪ Disabled"
+                }
             ),
             true,
         )
@@ -52,19 +64,17 @@ fn dashboard_embed(settings: &database::Settings) -> CreateEmbed {
 }
 
 fn dashboard_components() -> Vec<CreateActionRow> {
-    vec![
-        CreateActionRow::Buttons(vec![
-            CreateButton::new("filter:open:sticker")
-                .label("Stickers")
-                .style(ButtonStyle::Primary),
-            CreateButton::new("filter:open:emote")
-                .label("Custom Emotes")
-                .style(ButtonStyle::Primary),
-            CreateButton::new("filter:open:text")
-                .label("Blocked Text")
-                .style(ButtonStyle::Primary),
-        ]),
-    ]
+    vec![CreateActionRow::Buttons(vec![
+        CreateButton::new("filter:open:sticker")
+            .label("Stickers")
+            .style(ButtonStyle::Primary),
+        CreateButton::new("filter:open:emote")
+            .label("Custom Emotes")
+            .style(ButtonStyle::Primary),
+        CreateButton::new("filter:open:text")
+            .label("Blocked Text")
+            .style(ButtonStyle::Primary),
+    ])]
 }
 
 fn category_embed(category: Category, enabled: bool, entries: &[Entry]) -> CreateEmbed {
@@ -91,7 +101,11 @@ fn category_embed(category: Category, enabled: bool, entries: &[Entry]) -> Creat
         .description(format!(
             "{}\n\n**Status:** {}\n\n**Blocked entries ({})**\n{}",
             category.description(),
-            if enabled { "🟢 Enabled" } else { "⚪ Disabled" },
+            if enabled {
+                "🟢 Enabled"
+            } else {
+                "⚪ Disabled"
+            },
             entries.len(),
             listing
         ))
@@ -144,20 +158,14 @@ fn category_components(category: Category, entries: &[Entry]) -> Vec<CreateActio
 }
 
 fn selected_components(category: Category, entry_id: i64) -> Vec<CreateActionRow> {
-    vec![
-        CreateActionRow::Buttons(vec![
-            CreateButton::new(format!(
-                "filter:remove:{}:{}",
-                category.as_str(),
-                entry_id
-            ))
+    vec![CreateActionRow::Buttons(vec![
+        CreateButton::new(format!("filter:remove:{}:{}", category.as_str(), entry_id))
             .label("Remove Entry")
             .style(ButtonStyle::Danger),
-            CreateButton::new(format!("filter:open:{}", category.as_str()))
-                .label("Cancel")
-                .style(ButtonStyle::Secondary),
-        ]),
-    ]
+        CreateButton::new(format!("filter:open:{}", category.as_str()))
+            .label("Cancel")
+            .style(ButtonStyle::Secondary),
+    ])]
 }
 
 async fn update_dashboard(
@@ -190,8 +198,7 @@ async fn show_category(
     category: Category,
 ) -> Result<(), Error> {
     let settings = database::get_settings(&data.content_filter_db, guild_id).await?;
-    let entries =
-        database::list_entries(&data.content_filter_db, guild_id, category).await?;
+    let entries = database::list_entries(&data.content_filter_db, guild_id, category).await?;
 
     interaction
         .create_response(
@@ -308,13 +315,8 @@ async fn open_add_modal(
             Category::Text => value.to_string(),
         };
 
-        let added = database::add_entry(
-            &data.content_filter_db,
-            guild_id,
-            category,
-            &stored_value,
-        )
-        .await?;
+        let added =
+            database::add_entry(&data.content_filter_db, guild_id, category, &stored_value).await?;
 
         if !added {
             respond_modal(
@@ -327,8 +329,7 @@ async fn open_add_modal(
         }
 
         let settings = database::get_settings(&data.content_filter_db, guild_id).await?;
-        let entries =
-            database::list_entries(&data.content_filter_db, guild_id, category).await?;
+        let entries = database::list_entries(&data.content_filter_db, guild_id, category).await?;
 
         response
             .interaction
@@ -351,11 +352,7 @@ async fn open_add_modal(
 }
 
 /// Open the private content-filter management panel.
-#[poise::command(
-    slash_command,
-    guild_only,
-    required_permissions = "ADMINISTRATOR"
-)]
+#[poise::command(slash_command, guild_only, required_permissions = "ADMINISTRATOR")]
 pub async fn filter(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = ctx
         .guild_id()
@@ -396,8 +393,12 @@ pub async fn handle_component(
         .is_some_and(|permissions| permissions.administrator());
 
     if !is_admin {
-        respond(ctx, interaction, "Only server administrators can manage this filter.")
-            .await?;
+        respond(
+            ctx,
+            interaction,
+            "Only server administrators can manage this filter.",
+        )
+        .await?;
         return Ok(true);
     }
 
@@ -421,8 +422,7 @@ pub async fn handle_component(
         if let Some(category) = category_from_id(category_name) {
             let settings = database::get_settings(&data.content_filter_db, guild_id).await?;
             let enabled = !settings.enabled(category);
-            database::set_enabled(&data.content_filter_db, guild_id, category, enabled)
-                .await?;
+            database::set_enabled(&data.content_filter_db, guild_id, category, enabled).await?;
             show_category(ctx, data, interaction, guild_id, category).await?;
         } else {
             respond(ctx, interaction, "Unknown filter category.").await?;
@@ -450,8 +450,7 @@ pub async fn handle_component(
             return Ok(true);
         };
 
-        let entries =
-            database::list_entries(&data.content_filter_db, guild_id, category).await?;
+        let entries = database::list_entries(&data.content_filter_db, guild_id, category).await?;
         let Some(entry) = entries.iter().find(|entry| entry.id == entry_id) else {
             respond(ctx, interaction, "That entry no longer exists.").await?;
             return Ok(true);
