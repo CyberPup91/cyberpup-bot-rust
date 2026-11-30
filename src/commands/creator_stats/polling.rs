@@ -350,10 +350,6 @@ async fn refresh_creator_locked(
         eprintln!("[CreatorStats] Dashboard update failed for creator {creator_id}: {error}");
     }
 
-    println!(
-        "[CreatorStats] Refreshed {name} | Twitch: {twitch_followers} | YouTube: {yt_subs} | Discord: {discord_members} | Live: {is_live}"
-    );
-
     Ok(())
 }
 
