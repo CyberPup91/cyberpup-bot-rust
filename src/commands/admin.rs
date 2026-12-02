@@ -34,6 +34,14 @@ pub enum PurgeFilterChoice {
     Reactions,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
+pub enum RoleDumpFormat {
+    #[name = "Plain text (.txt)"]
+    Text,
+    #[name = "CSV (.csv)"]
+    Csv,
+}
+
 /// Export this server's role and channel IDs to a text file.
 #[poise::command(slash_command, rename = "dump-ids")]
 pub async fn dump_ids(ctx: Context<'_>) -> Result<(), Error> {
@@ -55,6 +63,133 @@ pub async fn dump_ids(ctx: Context<'_>) -> Result<(), Error> {
     ctx.send(
         poise::CreateReply::default()
             .content("Here is the complete list of all Role and Channel IDs:")
+            .attachment(attachment)
+            .ephemeral(true),
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Export every member holding a selected role.
+#[poise::command(slash_command, rename = "dump-role")]
+pub async fn dump_role(
+    ctx: Context<'_>,
+    #[description = "Role to export members from"] role: serenity::Role,
+    #[description = "File format"] format: RoleDumpFormat,
+) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+
+    let guild_id = ctx.guild_id().ok_or("Must be in a guild.")?;
+
+    let mut members = Vec::new();
+    let mut after: Option<serenity::UserId> = None;
+    let mut total_fetched: usize = 0;
+
+    // Discord returns at most 1,000 members per request.
+    // Continue using the last user ID until every page is fetched.
+    loop {
+        let batch = guild_id.members(&ctx.http(), Some(1000), after).await?;
+
+        if batch.is_empty() {
+            break;
+        }
+
+        let batch_len = batch.len();
+
+        after = batch.last().map(|member| member.user.id);
+
+        total_fetched += batch_len;
+
+        for member in batch {
+            if member.roles.contains(&role.id) && !member.user.bot {
+                members.push(member);
+            }
+        }
+
+        if batch_len < 1000 {
+            break;
+        }
+    }
+
+    // Sort alphabetically by display name.
+    members.sort_by_cached_key(|member| member.display_name().to_lowercase());
+
+    if members.is_empty() {
+        ctx.say(format!(
+            "No human members currently have the role **{}**.",
+            role.name
+        ))
+        .await?;
+        return Ok(());
+    }
+
+    let (content, filename) = match format {
+        RoleDumpFormat::Text => {
+            let mut output = format!(
+                "Role: {}\nRole ID: {}\nTotal Members: {}\n\n",
+                role.name,
+                role.id,
+                members.len()
+            );
+
+            for member in &members {
+                output.push_str(&format!(
+                    "{} (@{}) - {}\n",
+                    member.display_name(),
+                    member.user.name,
+                    member.user.id
+                ));
+            }
+
+            (output, "role_members.txt")
+        }
+
+        RoleDumpFormat::Csv => {
+            let mut output =
+                String::from("User ID,Username,Display Name,Joined Server,Account Created\n");
+
+            for member in &members {
+                let joined = member
+                    .joined_at
+                    .map(|date| date.to_string())
+                    .unwrap_or_default();
+
+                let created = member.user.created_at().to_string();
+
+                let fields = [
+                    member.user.id.to_string(),
+                    member.user.name.clone(),
+                    member.display_name().to_string(),
+                    joined,
+                    created,
+                ];
+
+                let row = fields
+                    .iter()
+                    .map(|field| format!("\"{}\"", field.replace('"', "\"\"")))
+                    .collect::<Vec<_>>()
+                    .join(",");
+
+                output.push_str(&row);
+                output.push('\n');
+            }
+
+            (output, "role_members.csv")
+        }
+    };
+
+    let attachment = serenity::CreateAttachment::bytes(content.into_bytes(), filename);
+
+    ctx.send(
+        poise::CreateReply::default()
+            .content(format!(
+                "Exported **{}** human members with the role **{}**.\n\
+                 Scanned {} guild members. Bots were excluded.",
+                members.len(),
+                role.name,
+                total_fetched
+            ))
             .attachment(attachment)
             .ephemeral(true),
     )
@@ -696,7 +831,14 @@ pub async fn sync_guild(ctx: Context<'_>) -> Result<(), Error> {
     slash_command,
     guild_only,
     default_member_permissions = "ADMINISTRATOR",
-    subcommands("dump_ids", "dump_emojis", "toggle_status", "purge", "sync_guild")
+    subcommands(
+        "dump_ids",
+        "dump_role",
+        "dump_emojis",
+        "toggle_status",
+        "purge",
+        "sync_guild"
+    )
 )]
 pub async fn admin(_: Context<'_>) -> Result<(), Error> {
     Ok(())
