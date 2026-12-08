@@ -505,10 +505,12 @@ async fn confirm_close(
     let mut parts = interaction.data.custom_id.split(':');
     let _ = parts.next();
     let _ = parts.next();
+
     let valid_user =
         parts.next().and_then(|id| id.parse::<u64>().ok()) == Some(interaction.user.id.get());
     let valid_channel =
         parts.next().and_then(|id| id.parse::<u64>().ok()) == Some(interaction.channel_id.get());
+
     if !valid_user || !valid_channel || parts.next().is_some() {
         return respond(
             ctx,
@@ -517,13 +519,22 @@ async fn confirm_close(
         )
         .await;
     }
+
     let Some(warning) =
         database::active_by_channel(&data.warnings_db, interaction.channel_id.get()).await?
     else {
         return respond(ctx, interaction, "This warning case is no longer active.").await;
     };
+
+    // Acknowledge the interaction before doing potentially slow work.
+    interaction.defer(ctx).await?;
+
+    // Generate the transcript while the channel still exists.
     let transcript = generate_transcript(ctx, interaction.channel_id).await?;
+
     let config = database::get_config(&data.warnings_db, warning.guild_id).await?;
+
+    // Upload the transcript to the configured archive channel.
     if let Some(log_channel) = config.and_then(|config| config.log_channel_id) {
         let embed = CreateEmbed::new()
             .title("📂 Warning Room Archived")
@@ -543,38 +554,63 @@ async fn confirm_close(
             .field("Target", format!("<@{}>", warning.user_id), true)
             .field("Closed By", interaction.user.mention().to_string(), true)
             .field("Original Violation", warning.title, false);
+
         let filename = format!("warning-transcript-{}.txt", interaction.channel_id);
         let attachment = CreateAttachment::bytes(transcript.into_bytes(), filename);
+
         serenity::ChannelId::new(log_channel)
             .send_message(ctx, CreateMessage::new().embed(embed).add_file(attachment))
             .await?;
     }
-    database::close(&data.warnings_db, interaction.channel_id.get()).await?;
+
+    // Give staff a moment to see the confirmation before deleting the room.
     interaction
-        .create_response(
+        .edit_response(
             ctx,
-            serenity::CreateInteractionResponse::Message(
-                serenity::CreateInteractionResponseMessage::new()
-                    .content("📁 Warning room archived. Channel deleting in 5 seconds.")
-                    .ephemeral(true),
-            ),
+            serenity::EditInteractionResponse::new()
+                .content("📁 Transcript archived. Deleting the warning room in 5 seconds..."),
         )
         .await?;
-    let http = ctx.http.clone();
-    let channel = interaction.channel_id;
 
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
 
-        match channel.delete(&http).await {
-            Ok(_) => {
-                println!("[Warnings] Successfully deleted archived warning room {channel}.");
-            }
-            Err(error) => {
-                eprintln!("[Warnings] Failed to delete archived warning room {channel}: {error}");
-            }
+    // Delete using the bot's own credentials.
+    // Do NOT mark the warning closed until deletion succeeds.
+    match interaction.channel_id.delete(ctx).await {
+        Ok(_) => {
+            database::close(&data.warnings_db, interaction.channel_id.get()).await?;
+
+            println!(
+                "[Warnings] Successfully archived and deleted warning room {}.",
+                interaction.channel_id
+            );
+
+            interaction
+                .edit_response(
+                    ctx,
+                    serenity::EditInteractionResponse::new()
+                        .content("✅ Warning room successfully archived and deleted."),
+                )
+                .await?;
         }
-    });
+        Err(error) => {
+            eprintln!(
+                "[Warnings] Failed to delete warning room {}: {error}",
+                interaction.channel_id
+            );
+
+            interaction
+                .edit_response(
+                    ctx,
+                    serenity::EditInteractionResponse::new()
+                        .content(format!(
+                            "⚠️ The transcript was archived, but I couldn't delete this warning room.\n\nError: `{error}`\n\nThe warning remains available for another close attempt. Please check that CyberTheBot has **Manage Channels** permission."
+                        )),
+                )
+                .await?;
+        }
+    }
+
     Ok(())
 }
 

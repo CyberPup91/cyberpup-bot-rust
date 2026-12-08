@@ -522,8 +522,12 @@ pub async fn purge(
             if skipped_pinned > 0 {
                 status.push_str(&format!(", Skipped (Pinned): {}", skipped_pinned));
             }
-            let _ = channel_id
-                .send_message(&ctx.http(), serenity::CreateMessage::new().content(status))
+            let _ = ctx
+                .send(
+                    poise::CreateReply::default()
+                        .content(status)
+                        .ephemeral(true),
+                )
                 .await;
             last_status_time = now_ts;
         }
@@ -619,8 +623,12 @@ pub async fn purge(
                 if skipped_pinned > 0 {
                     status.push_str(&format!(", Skipped (Pinned): {}", skipped_pinned));
                 }
-                let _ = channel_id
-                    .send_message(&ctx.http(), serenity::CreateMessage::new().content(status))
+                let _ = ctx
+                    .send(
+                        poise::CreateReply::default()
+                            .content(status)
+                            .ephemeral(true),
+                    )
                     .await;
                 last_status_time = now_ts;
             }
@@ -679,7 +687,12 @@ pub async fn purge(
         if failed_count > 0 {
             status.push_str(&format!(", Failed: {}", failed_count));
         }
-        ctx.say(status).await?;
+        ctx.send(
+            poise::CreateReply::default()
+                .content(status)
+                .ephemeral(true),
+        )
+        .await?;
         return Ok(());
     }
 
@@ -810,7 +823,12 @@ pub async fn purge(
         }
     }
 
-    ctx.say(report).await?;
+    ctx.send(
+        poise::CreateReply::default()
+            .content(report)
+            .ephemeral(true),
+    )
+    .await?;
     Ok(())
 }
 
