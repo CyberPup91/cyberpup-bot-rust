@@ -461,6 +461,7 @@ pub async fn purge(
     let now_utc = Utc::now();
     let fourteen_days_secs = 14 * 24 * 60 * 60;
     let mut last_status_time = now_utc.timestamp();
+    let mut status_handle: Option<poise::ReplyHandle<'_>> = None;
 
     let mut to_delete: Vec<serenity::Message> = Vec::new();
     let mut total_scanned: u64 = 0;
@@ -469,67 +470,98 @@ pub async fn purge(
     let mut failed_count: u64 = 0;
     let mut user_breakdown: HashMap<String, u64> = HashMap::new();
 
-    // Scan main channel
-    let mut history = serenity::GetMessages::new().limit(count.min(100) as u8);
-    if let Some(before_id) = before_msg_id {
-        history = history.before(serenity::MessageId::new(before_id));
-    }
-    if let Some(after_id) = after_msg_id {
-        history = history.after(serenity::MessageId::new(after_id));
-    }
+    // Scan main channel with pagination (Discord API returns at most 100 messages per request)
+    let mut current_before = before_msg_id;
+    let mut remaining = count;
 
-    let messages = channel_id.messages(&ctx.http(), history).await?;
+    while remaining > 0 {
+        let batch_limit = remaining.min(100) as u8;
+        let mut history = serenity::GetMessages::new().limit(batch_limit);
+        if let Some(before_id) = current_before {
+            history = history.before(serenity::MessageId::new(before_id));
+        } else if let Some(after_id) = after_msg_id {
+            history = history.after(serenity::MessageId::new(after_id));
+        }
 
-    for msg in messages {
-        total_scanned += 1;
-        let msg_id = msg.id.get();
+        let messages = channel_id.messages(&ctx.http(), history).await?;
+        if messages.is_empty() {
+            break;
+        }
 
-        if let Some(before_id) = before_msg_id {
-            if msg_id >= before_id {
+        let fetched_count = messages.len();
+        let oldest_id = messages.iter().map(|m| m.id.get()).min();
+
+        for msg in messages {
+            total_scanned += 1;
+            remaining = remaining.saturating_sub(1);
+            let msg_id = msg.id.get();
+
+            if let Some(before_id) = before_msg_id {
+                if msg_id >= before_id {
+                    continue;
+                }
+            }
+            if let Some(after_id) = after_msg_id {
+                if msg_id <= after_id {
+                    continue;
+                }
+            }
+
+            if do_exclude_pinned && msg.pinned {
+                skipped_pinned += 1;
                 continue;
             }
-        }
-        if let Some(after_id) = after_msg_id {
-            if msg_id <= after_id {
-                continue;
+
+            if check_message_filter(
+                &msg,
+                &filter,
+                target_member_id,
+                target_username.as_deref(),
+                substring_str,
+                prefix_str,
+                do_exclude_pinned,
+            ) {
+                to_delete.push(msg);
+                total_matched += 1;
+            }
+
+            let now_ts = Utc::now().timestamp();
+            if now_ts - last_status_time >= 3 || total_scanned % 50 == 0 {
+                let mut status = format!(
+                    "🧹 Scanning... Scanned: {}, Matched: {}",
+                    total_scanned, total_matched
+                );
+                if skipped_pinned > 0 {
+                    status.push_str(&format!(", Skipped (Pinned): {}", skipped_pinned));
+                }
+                if let Some(handle) = &status_handle {
+                    let _ = handle
+                        .edit(ctx, poise::CreateReply::default().content(status))
+                        .await;
+                } else if let Ok(handle) = ctx
+                    .send(
+                        poise::CreateReply::default()
+                            .content(status)
+                            .ephemeral(true),
+                    )
+                    .await
+                {
+                    status_handle = Some(handle);
+                }
+                last_status_time = now_ts;
             }
         }
 
-        if do_exclude_pinned && msg.pinned {
-            skipped_pinned += 1;
-            continue;
+        if fetched_count < batch_limit as usize {
+            break;
         }
-
-        if check_message_filter(
-            &msg,
-            &filter,
-            target_member_id,
-            target_username.as_deref(),
-            substring_str,
-            prefix_str,
-            do_exclude_pinned,
-        ) {
-            to_delete.push(msg);
-            total_matched += 1;
-        }
-
-        let now_ts = now_utc.timestamp();
-        if now_ts - last_status_time >= 3 || total_scanned % 50 == 0 {
-            let mut status = format!(
-                "🧹 Scanning... Scanned: {}, Matched: {}",
-                total_scanned, total_matched
-            );
-            if skipped_pinned > 0 {
-                status.push_str(&format!(", Skipped (Pinned): {}", skipped_pinned));
+        if let Some(oldest) = oldest_id {
+            if after_msg_id.is_some_and(|after_id| oldest <= after_id) {
+                break;
             }
-            let _ = ctx
-                .send(
-                    poise::CreateReply::default()
-                        .content(status)
-                        .ephemeral(true),
-                )
-                .await;
-            last_status_time = now_ts;
+            current_before = Some(oldest);
+        } else {
+            break;
         }
     }
 
@@ -571,66 +603,97 @@ pub async fn purge(
 
     // Scan additional targets (threads)
     for target in &targets {
-        let mut thread_query = serenity::GetMessages::new().limit(count.min(100) as u8);
-        if let Some(before_id) = before_msg_id {
-            thread_query = thread_query.before(serenity::MessageId::new(before_id));
-        }
-        if let Some(after_id) = after_msg_id {
-            thread_query = thread_query.after(serenity::MessageId::new(after_id));
-        }
+        let mut thread_before = before_msg_id;
+        let mut thread_remaining = count;
 
-        let messages = target.messages(&ctx.http(), thread_query).await?;
+        while thread_remaining > 0 {
+            let batch_limit = thread_remaining.min(100) as u8;
+            let mut thread_query = serenity::GetMessages::new().limit(batch_limit);
+            if let Some(before_id) = thread_before {
+                thread_query = thread_query.before(serenity::MessageId::new(before_id));
+            } else if let Some(after_id) = after_msg_id {
+                thread_query = thread_query.after(serenity::MessageId::new(after_id));
+            }
 
-        for msg in messages {
-            total_scanned += 1;
-            let msg_id = msg.id.get();
+            let messages = target.messages(&ctx.http(), thread_query).await?;
+            if messages.is_empty() {
+                break;
+            }
 
-            if let Some(before_id) = before_msg_id {
-                if msg_id >= before_id {
+            let fetched_count = messages.len();
+            let oldest_id = messages.iter().map(|m| m.id.get()).min();
+
+            for msg in messages {
+                total_scanned += 1;
+                thread_remaining = thread_remaining.saturating_sub(1);
+                let msg_id = msg.id.get();
+
+                if let Some(before_id) = before_msg_id {
+                    if msg_id >= before_id {
+                        continue;
+                    }
+                }
+                if let Some(after_id) = after_msg_id {
+                    if msg_id <= after_id {
+                        continue;
+                    }
+                }
+
+                if do_exclude_pinned && msg.pinned {
+                    skipped_pinned += 1;
                     continue;
                 }
-            }
-            if let Some(after_id) = after_msg_id {
-                if msg_id <= after_id {
-                    continue;
+
+                if check_message_filter(
+                    &msg,
+                    &filter,
+                    target_member_id,
+                    target_username.as_deref(),
+                    substring_str,
+                    prefix_str,
+                    do_exclude_pinned,
+                ) {
+                    to_delete.push(msg);
+                    total_matched += 1;
+                }
+
+                let now_ts = Utc::now().timestamp();
+                if now_ts - last_status_time >= 3 || total_scanned % 50 == 0 {
+                    let mut status = format!(
+                        "🧹 Scanning... Scanned: {}, Matched: {}",
+                        total_scanned, total_matched
+                    );
+                    if skipped_pinned > 0 {
+                        status.push_str(&format!(", Skipped (Pinned): {}", skipped_pinned));
+                    }
+                    if let Some(handle) = &status_handle {
+                        let _ = handle
+                            .edit(ctx, poise::CreateReply::default().content(status))
+                            .await;
+                    } else if let Ok(handle) = ctx
+                        .send(
+                            poise::CreateReply::default()
+                                .content(status)
+                                .ephemeral(true),
+                        )
+                        .await
+                    {
+                        status_handle = Some(handle);
+                    }
+                    last_status_time = now_ts;
                 }
             }
 
-            if do_exclude_pinned && msg.pinned {
-                skipped_pinned += 1;
-                continue;
+            if fetched_count < batch_limit as usize {
+                break;
             }
-
-            if check_message_filter(
-                &msg,
-                &filter,
-                target_member_id,
-                target_username.as_deref(),
-                substring_str,
-                prefix_str,
-                do_exclude_pinned,
-            ) {
-                to_delete.push(msg);
-                total_matched += 1;
-            }
-
-            let now_ts = now_utc.timestamp();
-            if now_ts - last_status_time >= 3 || total_scanned % 50 == 0 {
-                let mut status = format!(
-                    "🧹 Scanning... Scanned: {}, Matched: {}",
-                    total_scanned, total_matched
-                );
-                if skipped_pinned > 0 {
-                    status.push_str(&format!(", Skipped (Pinned): {}", skipped_pinned));
+            if let Some(oldest) = oldest_id {
+                if after_msg_id.is_some_and(|after_id| oldest <= after_id) {
+                    break;
                 }
-                let _ = ctx
-                    .send(
-                        poise::CreateReply::default()
-                            .content(status)
-                            .ephemeral(true),
-                    )
-                    .await;
-                last_status_time = now_ts;
+                thread_before = Some(oldest);
+            } else {
+                break;
             }
         }
     }
@@ -687,12 +750,18 @@ pub async fn purge(
         if failed_count > 0 {
             status.push_str(&format!(", Failed: {}", failed_count));
         }
-        ctx.send(
-            poise::CreateReply::default()
-                .content(status)
-                .ephemeral(true),
-        )
-        .await?;
+        if let Some(handle) = &status_handle {
+            handle
+                .edit(ctx, poise::CreateReply::default().content(status))
+                .await?;
+        } else {
+            ctx.send(
+                poise::CreateReply::default()
+                    .content(status)
+                    .ephemeral(true),
+            )
+            .await?;
+        }
         return Ok(());
     }
 
@@ -823,12 +892,18 @@ pub async fn purge(
         }
     }
 
-    ctx.send(
-        poise::CreateReply::default()
-            .content(report)
-            .ephemeral(true),
-    )
-    .await?;
+    if let Some(handle) = &status_handle {
+        handle
+            .edit(ctx, poise::CreateReply::default().content(report))
+            .await?;
+    } else {
+        ctx.send(
+            poise::CreateReply::default()
+                .content(report)
+                .ephemeral(true),
+        )
+        .await?;
+    }
     Ok(())
 }
 
