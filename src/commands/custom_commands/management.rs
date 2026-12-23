@@ -90,6 +90,9 @@ fn dashboard_components(commands: &[super::database::CustomCommand]) -> Vec<Crea
         CreateButton::new("cc:add")
             .label("Add Command")
             .style(ButtonStyle::Success),
+        CreateButton::new("cc:weighted")
+            .label("Weighted Commands")
+            .style(ButtonStyle::Primary),
         CreateButton::new("cc:refresh")
             .label("Refresh")
             .style(ButtonStyle::Secondary),
@@ -222,6 +225,308 @@ async fn show_command(
             ),
         )
         .await?;
+
+    Ok(())
+}
+
+fn weighted_dashboard_embed(commands: &[super::weighted::WeightedCommand]) -> CreateEmbed {
+    let description = if commands.is_empty() {
+        "No weighted commands have been configured in this server yet.\n\nPress **Add Weighted Command** to create one.".to_string()
+    } else {
+        commands
+            .iter()
+            .take(20)
+            .map(|command| {
+                let status = if command.is_active { "🟢" } else { "⚪" };
+                format!("{status} `!{}`", command.name)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    CreateEmbed::new()
+        .title("🎲 Weighted Commands")
+        .description(description)
+        .color(0x3498DB)
+        .footer(serenity::CreateEmbedFooter::new(format!(
+            "{} weighted command(s) in this server",
+            commands.len()
+        )))
+}
+
+fn weighted_dashboard_components(
+    commands: &[super::weighted::WeightedCommand],
+) -> Vec<CreateActionRow> {
+    let mut rows = Vec::new();
+
+    if !commands.is_empty() {
+        let options = commands
+            .iter()
+            .take(25)
+            .map(|command| {
+                CreateSelectMenuOption::new(format!("!{}", command.name), command.id.to_string())
+                    .description(format!(
+                        "{} · {}s global cooldown",
+                        if command.is_active {
+                            "Active"
+                        } else {
+                            "Inactive"
+                        },
+                        command.cooldown
+                    ))
+            })
+            .collect();
+
+        rows.push(CreateActionRow::SelectMenu(
+            CreateSelectMenu::new("cc:w:select", CreateSelectMenuKind::String { options })
+                .placeholder("Choose a weighted command to manage"),
+        ));
+    }
+
+    rows.push(CreateActionRow::Buttons(vec![
+        CreateButton::new("cc:w:add")
+            .label("Add Weighted Command")
+            .style(ButtonStyle::Success),
+        CreateButton::new("cc:w:back")
+            .label("Back")
+            .style(ButtonStyle::Secondary),
+    ]));
+
+    rows
+}
+
+async fn update_weighted_dashboard(
+    ctx: &serenity::Context,
+    data: &Data,
+    interaction: &serenity::all::ComponentInteraction,
+    guild_id: u64,
+) -> Result<(), Error> {
+    let commands = super::weighted::list_commands(&data.custom_commands_db, guild_id).await?;
+
+    interaction
+        .create_response(
+            ctx,
+            CreateInteractionResponse::UpdateMessage(
+                CreateInteractionResponseMessage::new()
+                    .embed(weighted_dashboard_embed(&commands))
+                    .components(weighted_dashboard_components(&commands)),
+            ),
+        )
+        .await?;
+
+    Ok(())
+}
+
+async fn show_weighted_command(
+    ctx: &serenity::Context,
+    data: &Data,
+    interaction: &serenity::all::ComponentInteraction,
+    guild_id: u64,
+    command_id: i64,
+) -> Result<(), Error> {
+    let Some(command) =
+        super::weighted::get_by_id(&data.custom_commands_db, guild_id, command_id).await?
+    else {
+        return respond(ctx, interaction, "That weighted command no longer exists.").await;
+    };
+
+    interaction
+        .create_response(
+            ctx,
+            CreateInteractionResponse::UpdateMessage(
+                CreateInteractionResponseMessage::new()
+                    .embed(
+                        CreateEmbed::new()
+                            .title(format!("🎲 !{}", command.name))
+                            .description(format!("Source:\n`{}`", command.source_url))
+                            .color(0x3498DB)
+                            .field(
+                                "Global Cooldown",
+                                format!("{} seconds", command.cooldown),
+                                true,
+                            )
+                            .field(
+                                "User Cooldown",
+                                format!("{} seconds", command.user_cooldown),
+                                true,
+                            )
+                            .field(
+                                "Status",
+                                if command.is_active {
+                                    "Active"
+                                } else {
+                                    "Inactive"
+                                },
+                                true,
+                            ),
+                    )
+                    .components(vec![
+                        CreateActionRow::Buttons(vec![
+                            CreateButton::new(format!("cc:w:edit:{command_id}"))
+                                .label("Edit")
+                                .style(ButtonStyle::Primary),
+                            CreateButton::new(format!("cc:w:delete:{command_id}"))
+                                .label("Delete")
+                                .style(ButtonStyle::Danger),
+                        ]),
+                        CreateActionRow::Buttons(vec![CreateButton::new("cc:w:back")
+                            .label("Back to Weighted Commands")
+                            .style(ButtonStyle::Secondary)]),
+                    ]),
+            ),
+        )
+        .await?;
+
+    Ok(())
+}
+
+async fn open_weighted_editor(
+    ctx: &serenity::Context,
+    data: &Data,
+    interaction: &serenity::all::ComponentInteraction,
+    guild_id: u64,
+    existing: Option<super::weighted::WeightedCommand>,
+) -> Result<(), Error> {
+    let editing = existing.is_some();
+
+    let (name, url, cooldown, user_cooldown) = if let Some(command) = existing.as_ref() {
+        (
+            command.name.clone(),
+            command.source_url.clone(),
+            command.cooldown.to_string(),
+            command.user_cooldown.to_string(),
+        )
+    } else {
+        (
+            String::new(),
+            String::new(),
+            "5".to_string(),
+            "0".to_string(),
+        )
+    };
+
+    let modal = CreateQuickModal::new(if editing {
+        "Edit Weighted Command"
+    } else {
+        "Add Weighted Command"
+    })
+    .field(CreateInputText::new(InputTextStyle::Short, "Command Name", "pp").value(name))
+    .field(
+        CreateInputText::new(
+            InputTextStyle::Short,
+            "HackMD Raw Download URL",
+            "https://hackmd.io/.../download",
+        )
+        .value(url),
+    )
+    .field(
+        CreateInputText::new(InputTextStyle::Short, "Global Cooldown (seconds)", "5")
+            .value(cooldown),
+    )
+    .field(
+        CreateInputText::new(InputTextStyle::Short, "User Cooldown (seconds)", "0")
+            .value(user_cooldown),
+    );
+
+    if let Some(modal_response) = interaction.quick_modal(ctx, modal).await? {
+        let values = &modal_response.inputs;
+
+        if values.len() < 4 {
+            respond_modal(
+                ctx,
+                &modal_response.interaction,
+                "The form was incomplete. Please try again.",
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let name = values[0].trim().trim_start_matches('!').to_lowercase();
+        let url = values[1].trim();
+        let cooldown = values[2].trim().parse::<i64>();
+        let user_cooldown = values[3].trim().parse::<i64>();
+
+        if name.is_empty() || name.len() > 32 || name.contains(char::is_whitespace) {
+            respond_modal(
+                ctx,
+                &modal_response.interaction,
+                "Command names must be 1–32 characters with no spaces.",
+            )
+            .await?;
+            return Ok(());
+        }
+
+        if url.is_empty() || !(url.starts_with("https://") || url.starts_with("http://")) {
+            respond_modal(
+                ctx,
+                &modal_response.interaction,
+                "Please provide a valid HTTP or HTTPS source URL.",
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let (Ok(cooldown), Ok(user_cooldown)) = (cooldown, user_cooldown) else {
+            respond_modal(
+                ctx,
+                &modal_response.interaction,
+                "Cooldowns must be whole numbers.",
+            )
+            .await?;
+            return Ok(());
+        };
+
+        if !(0..=86400).contains(&cooldown) || !(0..=86400).contains(&user_cooldown) {
+            respond_modal(
+                ctx,
+                &modal_response.interaction,
+                "Cooldowns must be between 0 and 86400 seconds.",
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let existing_id = existing.map(|command| command.id);
+
+        match super::weighted::save_command(
+            &data.custom_commands_db,
+            guild_id,
+            existing_id,
+            &name,
+            url,
+            cooldown,
+            user_cooldown,
+        )
+        .await
+        {
+            Ok(()) => {
+                let commands =
+                    super::weighted::list_commands(&data.custom_commands_db, guild_id).await?;
+
+                modal_response
+                    .interaction
+                    .create_response(
+                        ctx,
+                        CreateInteractionResponse::UpdateMessage(
+                            CreateInteractionResponseMessage::new()
+                                .embed(weighted_dashboard_embed(&commands))
+                                .components(weighted_dashboard_components(&commands)),
+                        ),
+                    )
+                    .await?;
+            }
+            Err(error) => {
+                tracing::warn!("Could not save weighted command: {error}");
+
+                respond_modal(
+                    ctx,
+                    &modal_response.interaction,
+                    &format!("Could not save that weighted command: {error}"),
+                )
+                .await?;
+            }
+        }
+    }
 
     Ok(())
 }
@@ -366,6 +671,28 @@ async fn open_editor(
             } else {
                 users.push(id);
             }
+        }
+
+        // Ensure the weighted-command table exists before checking the shared namespace.
+        let _ = super::weighted::list_commands(&data.custom_commands_db, guild_id).await?;
+
+        let weighted_collision = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM weighted_commands
+     WHERE guild_id = ? AND name = ? COLLATE NOCASE",
+        )
+        .bind(guild_id as i64)
+        .bind(&name)
+        .fetch_one(&data.custom_commands_db)
+        .await?;
+
+        if weighted_collision > 0 {
+            respond_modal(
+                ctx,
+                &modal_response.interaction,
+                "A weighted command already uses that name. Choose a different name.",
+            )
+            .await?;
+            return Ok(());
         }
 
         let result = if let Some(command) = existing {
@@ -544,6 +871,80 @@ pub async fn handle_component(
 
     if custom_id == "cc:refresh" || custom_id == "cc:back" {
         update_dashboard(ctx, data, interaction, guild_id).await?;
+    } else if custom_id == "cc:weighted" {
+        update_weighted_dashboard(ctx, data, interaction, guild_id).await?;
+    } else if custom_id == "cc:w:back" {
+        update_weighted_dashboard(ctx, data, interaction, guild_id).await?;
+    } else if custom_id == "cc:w:add" {
+        open_weighted_editor(ctx, data, interaction, guild_id, None).await?;
+    } else if custom_id == "cc:w:select" {
+        let serenity::ComponentInteractionDataKind::StringSelect { values } =
+            &interaction.data.kind
+        else {
+            return Ok(true);
+        };
+
+        let Some(value) = values.first() else {
+            return Ok(true);
+        };
+
+        if let Ok(command_id) = value.parse::<i64>() {
+            show_weighted_command(ctx, data, interaction, guild_id, command_id).await?;
+        } else {
+            respond(ctx, interaction, "Invalid weighted command selection.").await?;
+        }
+    } else if let Some(id) = custom_id.strip_prefix("cc:w:edit:") {
+        if let Ok(command_id) = id.parse::<i64>() {
+            let command =
+                super::weighted::get_by_id(&data.custom_commands_db, guild_id, command_id).await?;
+
+            if let Some(command) = command {
+                open_weighted_editor(ctx, data, interaction, guild_id, Some(command)).await?;
+            } else {
+                respond(ctx, interaction, "That weighted command no longer exists.").await?;
+            }
+        }
+    } else if let Some(id) = custom_id.strip_prefix("cc:w:delete:") {
+        if let Ok(command_id) = id.parse::<i64>() {
+            let Some(command) =
+                super::weighted::get_by_id(&data.custom_commands_db, guild_id, command_id).await?
+            else {
+                respond(ctx, interaction, "That weighted command no longer exists.").await?;
+                return Ok(true);
+            };
+
+            interaction
+                .create_response(
+                    ctx,
+                    CreateInteractionResponse::UpdateMessage(
+                        CreateInteractionResponseMessage::new()
+                            .embed(
+                                CreateEmbed::new()
+                                    .title("Delete Weighted Command?")
+                                    .description(format!(
+                                        "Are you sure you want to delete `!{}`?",
+                                        command.name
+                                    ))
+                                    .color(0xE74C3C),
+                            )
+                            .components(vec![CreateActionRow::Buttons(vec![
+                                CreateButton::new(format!("cc:w:deleteconfirm:{command_id}"))
+                                    .label("Yes, Delete")
+                                    .style(ButtonStyle::Danger),
+                                CreateButton::new(format!("cc:w:edit:{command_id}"))
+                                    .label("Cancel")
+                                    .style(ButtonStyle::Secondary),
+                            ])]),
+                    ),
+                )
+                .await?;
+        }
+    } else if let Some(id) = custom_id.strip_prefix("cc:w:deleteconfirm:") {
+        if let Ok(command_id) = id.parse::<i64>() {
+            super::weighted::delete_command(&data.custom_commands_db, guild_id, command_id).await?;
+
+            update_weighted_dashboard(ctx, data, interaction, guild_id).await?;
+        }
     } else if custom_id == "cc:add" {
         open_editor(ctx, data, interaction, guild_id, None).await?;
     } else if custom_id == "cc:select" {

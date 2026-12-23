@@ -128,38 +128,106 @@ pub async fn ban(
     #[description = "User to ban"] target: UserId,
     #[description = "Recent messages to delete"] delete_messages: DeleteMessages,
     #[description = "Reason for the ban"] reason: Option<String>,
+    #[description = "Optional private message to send before banning"] dm_message: Option<String>,
 ) -> Result<(), Error> {
     println!("[Moderation] Executing BAN command");
 
+    // Acknowledge the interaction immediately so Discord doesn't time out.
+    ctx.defer().await?;
+
     let guild_id = ctx.guild_id().ok_or("Must be in a server.")?;
     let reason = reason.unwrap_or_else(|| "No reason provided".into());
-    if let Ok(member) = guild_id.member(ctx, target).await {
-        if !can_moderate(ctx.serenity_context(), guild_id, ctx.author().id, &member) {
+
+    let member = guild_id.member(ctx, target).await.ok();
+
+    if let Some(member) = member.as_ref() {
+        if !can_moderate(ctx.serenity_context(), guild_id, ctx.author().id, member) {
             ctx.say("❌ You cannot ban someone with a role equal to or higher than yours.")
                 .await?;
             return Ok(());
         }
     }
+
+    // Fetch user information before attempting the DM or ban.
+    // Failure to resolve the user must not prevent the ban itself.
+    let user = target.to_user(ctx).await.ok();
+
+    let username = user
+        .as_ref()
+        .map(|user| user.name.as_str())
+        .unwrap_or("Unknown");
+
+    let display_name = member
+        .as_ref()
+        .and_then(|member| member.nick.as_deref())
+        .or_else(|| user.as_ref().and_then(|user| user.global_name.as_deref()))
+        .unwrap_or(username)
+        .to_string();
+
+    // Optional best-effort DM. A failure must never block the ban.
+    let dm_status = match dm_message
+        .as_deref()
+        .filter(|message| !message.trim().is_empty())
+    {
+        Some(message) => match user.as_ref() {
+            Some(user) => {
+                match user
+                    .dm(ctx, serenity::CreateMessage::new().content(message))
+                    .await
+                {
+                    Ok(_) => {
+                        println!("[Moderation] Ban notification DM sent to {target}");
+                        "Sent"
+                    }
+                    Err(error) => {
+                        eprintln!("[Moderation] Failed to DM banned user {target}: {error}");
+                        "Failed (DM unavailable)"
+                    }
+                }
+            }
+            None => "Failed (user could not be resolved)",
+        },
+        None => "Not requested",
+    };
+
     let seconds = match delete_messages {
         DeleteMessages::None => 0,
         DeleteMessages::Hour => 3600,
         DeleteMessages::Day => 86400,
         DeleteMessages::Week => 604800,
     };
-    ban_with_seconds(ctx, ctx.data(), guild_id, target, seconds, &reason).await?;
-    let user = target.to_user(ctx).await?;
+
+    ban_with_seconds(
+        ctx,
+        ctx.data(),
+        guild_id,
+        target,
+        seconds,
+        ctx.author(),
+        &reason,
+    )
+    .await?;
+
     send_mod_log(
         ctx.serenity_context(),
         ctx.data(),
         guild_id.get(),
         "Ban",
-        &user,
+        target,
+        username,
+        &display_name,
+        ctx.author(),
         &reason,
-        Some(format!("Deleted recent messages: {seconds} seconds")),
+        Some(format!(
+            "Deleted recent messages: {seconds} seconds\nDM notification: {dm_status}"
+        )),
+        user.as_ref().and_then(|user| user.avatar_url()),
     )
     .await?;
+
     ctx.say(format!("✅ Successfully banned {}.", target.mention()))
         .await?;
+
     Ok(())
 }
 
@@ -172,12 +240,15 @@ pub async fn timeout(
     #[description = "Reason for the timeout"] reason: Option<String>,
 ) -> Result<(), Error> {
     println!("[Moderation] Executing TIMEOUT command");
+
     if minutes == 0 || minutes > 40_320 {
         ctx.say("❌ Timeout duration must be between 1 minute and 28 days.")
             .await?;
         return Ok(());
     }
+
     let guild_id = ctx.guild_id().ok_or("Must be in a server.")?;
+
     let member = match guild_id.member(ctx, target).await {
         Ok(member) => member,
         Err(_) => {
@@ -186,41 +257,70 @@ pub async fn timeout(
             return Ok(());
         }
     };
+
     if !can_moderate(ctx.serenity_context(), guild_id, ctx.author().id, &member) {
         ctx.say("❌ You cannot timeout someone with a role equal to or higher than yours.")
             .await?;
         return Ok(());
     }
+
     let reason = reason.unwrap_or_else(|| "No reason provided".into());
+    let user = member.user.clone();
+
+    let display_name = member
+        .nick
+        .as_deref()
+        .or(user.global_name.as_deref())
+        .unwrap_or(&user.name)
+        .to_string();
+
     let until = serenity::Timestamp::from_unix_timestamp(
         chrono::Utc::now().timestamp() + (minutes * 60) as i64,
     )?;
+
+    let audit_reason = audit_log_reason("Timed out", ctx.author(), &reason);
+
     guild_id
         .edit_member(
             ctx,
             target,
             serenity::EditMember::new()
                 .disable_communication_until_datetime(until)
-                .audit_log_reason(&format!("Timed out by {}: {reason}", ctx.author().name)),
+                .audit_log_reason(&audit_reason),
         )
         .await?;
-    let user = target.to_user(ctx).await?;
+
     send_mod_log(
         ctx.serenity_context(),
         ctx.data(),
         guild_id.get(),
         "Timeout",
-        &user,
+        target,
+        &user.name,
+        &display_name,
+        ctx.author(),
         &reason,
         Some(format!("Duration: {minutes} minutes")),
+        user.avatar_url(),
     )
     .await?;
+
     ctx.say(format!(
         "✅ Successfully timed out {} for {minutes} minutes.",
         target.mention()
     ))
     .await?;
+
     Ok(())
+}
+
+fn audit_log_reason(action: &str, moderator: &serenity::User, reason: &str) -> String {
+    let prefix = format!("{action} by {} ({})", moderator.name, moderator.id);
+
+    let remaining = 512usize.saturating_sub(prefix.chars().count() + 2);
+    let reason: String = reason.chars().take(remaining).collect();
+
+    format!("{prefix}: {reason}")
 }
 
 async fn ban_with_seconds(
@@ -229,9 +329,11 @@ async fn ban_with_seconds(
     guild_id: serenity::GuildId,
     user_id: UserId,
     seconds: u32,
+    moderator: &serenity::User,
     reason: &str,
 ) -> Result<(), Error> {
-    let encoded_reason = percent_encode(reason);
+    let audit_reason = audit_log_reason("Banned", moderator, reason);
+
     let endpoint = format!(
         "https://discord.com/api/v10/guilds/{guild_id}/bans/{user_id}?delete_message_seconds={seconds}"
     );
@@ -240,7 +342,7 @@ async fn ban_with_seconds(
         .http
         .put(endpoint)
         .header(reqwest::header::AUTHORIZATION, ctx.http().token())
-        .header("X-Audit-Log-Reason", encoded_reason)
+        .header("X-Audit-Log-Reason", percent_encode(&audit_reason))
         .send()
         .await?;
 
@@ -294,31 +396,49 @@ async fn send_mod_log(
     data: &Data,
     guild_id: u64,
     action: &str,
-    target: &serenity::User,
+    target_id: UserId,
+    username: &str,
+    display_name: &str,
+    moderator: &serenity::User,
     reason: &str,
     extra: Option<String>,
+    avatar_url: Option<String>,
 ) -> Result<(), Error> {
     let Some(channel) = super::database::log_channel(&data.moderation_db, guild_id).await? else {
         return Ok(());
     };
+
     let color = if action == "Ban" { 0xE74C3C } else { 0xE67E22 };
+
     let mut embed = CreateEmbed::new()
         .title(format!("🚨 Moderation Action: {action}"))
         .color(color)
         .field(
             "Target",
-            format!("{}\n`{}`", target.id.mention(), target.id),
-            true,
+            format!("{} (`{}`)", target_id.mention(), target_id),
+            false,
         )
-        .field("Moderator", "Moderation command", true)
+        .field("Username", format!("`{username}`"), true)
+        .field("Display Name", display_name, true)
+        .field(
+            "Moderator",
+            format!("{} (`{}`)", moderator.name, moderator.id),
+            false,
+        )
         .field("Reason", reason, false);
+
     if let Some(extra) = extra {
         embed = embed.field("Details", extra, false);
     }
-    let embed = embed.thumbnail(target.avatar_url().unwrap_or_default());
+
+    if let Some(avatar_url) = avatar_url {
+        embed = embed.thumbnail(avatar_url);
+    }
+
     serenity::ChannelId::new(channel)
         .send_message(ctx, serenity::CreateMessage::new().embed(embed))
         .await?;
+
     Ok(())
 }
 

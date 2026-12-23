@@ -1,6 +1,7 @@
 pub mod database;
 pub mod management;
 mod parser;
+pub mod weighted;
 
 use crate::{Data, Error};
 use poise::serenity_prelude as serenity;
@@ -73,7 +74,6 @@ async fn check_cooldowns(
     map.insert(global_key, now);
     map.insert(user_key, now);
 
-    // Opportunistically remove old entries so this cache doesn't grow forever.
     map.retain(|_, last| last.elapsed() < Duration::from_secs(86_400));
 
     true
@@ -85,6 +85,12 @@ pub async fn handle_message(
     message: &serenity::Message,
 ) -> Result<(), Error> {
     if message.author.bot {
+        return Ok(());
+    }
+
+    // Weighted commands take precedence, but the management layer prevents
+    // name collisions between weighted and ordinary custom commands.
+    if weighted::handle_message(ctx, data, message).await? {
         return Ok(());
     }
 

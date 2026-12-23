@@ -1,4 +1,4 @@
-use reqwest::Client;
+use reqwest::{Client, Response, StatusCode};
 use serde::Deserialize;
 use std::error::Error;
 use tokio::sync::Mutex;
@@ -57,23 +57,13 @@ impl TwitchApi {
             }
         }
 
-        let client_id = self.client_id.clone();
-        let client_secret = self.client_secret.clone();
-
-        // Log credential presence for debugging.
-        eprintln!(
-            "[TwitchOAuth] Attempting token fetch: client_id present={}, client_secret present={}",
-            !client_id.is_empty(),
-            !client_secret.is_empty()
-        );
-
         let response = self
             .http
             .post(TWITCH_AUTH)
             .form(&[
                 ("grant_type", "client_credentials"),
-                ("client_id", client_id.as_str()),
-                ("client_secret", client_secret.as_str()),
+                ("client_id", self.client_id.as_str()),
+                ("client_secret", self.client_secret.as_str()),
             ])
             .send()
             .await
@@ -85,6 +75,7 @@ impl TwitchApi {
                 .text()
                 .await
                 .unwrap_or_else(|_| "<failed to read response>".to_string());
+
             return Err(format!("OAuth token request failed: HTTP {status} - {body}").into());
         }
 
@@ -106,29 +97,73 @@ impl TwitchApi {
         Ok(token_data.access_token)
     }
 
-    async fn get_user_id(
-        &self,
-        username: &str,
-        cached_id: Option<&str>,
-        token: &str,
-    ) -> ApiResult<String> {
+    async fn refresh_rejected_token(&self, rejected_token: &str) -> ApiResult<String> {
+        let mut cached = self.token.lock().await;
+
+        // Only invalidate the token that actually failed.
+        // Another task may already have fetched a newer token.
+        if cached
+            .as_ref()
+            .is_some_and(|token| token.access_token == rejected_token)
+        {
+            *cached = None;
+        }
+
+        drop(cached);
+
+        self.access_token().await
+    }
+
+    async fn helix_get(&self, endpoint: &str, query: &[(&str, &str)]) -> ApiResult<Response> {
+        let mut token = self.access_token().await?;
+
+        for attempt in 0..2 {
+            let response = self
+                .http
+                .get(format!("{TWITCH_API}/{endpoint}"))
+                .query(query)
+                .bearer_auth(&token)
+                .header("Client-Id", &self.client_id)
+                .send()
+                .await?;
+
+            if response.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
+                eprintln!(
+                    "[TwitchOAuth] Helix returned 401 for /{endpoint}; fetching a new token and retrying."
+                );
+
+                token = self.refresh_rejected_token(&token).await?;
+                continue;
+            }
+
+            if !response.status().is_success() {
+                let status = response.status();
+                let body = response
+                    .text()
+                    .await
+                    .unwrap_or_else(|_| "<failed to read response>".to_string());
+
+                return Err(
+                    format!("Twitch Helix /{endpoint} failed: HTTP {status} - {body}").into(),
+                );
+            }
+
+            return Ok(response);
+        }
+
+        unreachable!("Helix retry loop should always return or error")
+    }
+
+    async fn get_user_id(&self, username: &str, cached_id: Option<&str>) -> ApiResult<String> {
         if let Some(id) = cached_id {
             if !id.trim().is_empty() {
                 return Ok(id.to_string());
             }
         }
 
-        let response: serde_json::Value = self
-            .http
-            .get(format!("{TWITCH_API}/users"))
-            .query(&[("login", username)])
-            .bearer_auth(token)
-            .header("Client-Id", &self.client_id)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let response = self.helix_get("users", &[("login", username)]).await?;
+
+        let response: serde_json::Value = response.json().await?;
 
         let user_id = response["data"][0]["id"]
             .as_str()
@@ -142,22 +177,14 @@ impl TwitchApi {
         username: &str,
         cached_user_id: Option<&str>,
     ) -> ApiResult<TwitchStats> {
-        let token = self.access_token().await?;
-
-        let user_id = self.get_user_id(username, cached_user_id, &token).await?;
+        let user_id = self.get_user_id(username, cached_user_id).await?;
 
         // Get stream status and live information.
-        let stream_response: serde_json::Value = self
-            .http
-            .get(format!("{TWITCH_API}/streams"))
-            .query(&[("user_id", user_id.as_str())])
-            .bearer_auth(&token)
-            .header("Client-Id", &self.client_id)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+        let stream_response = self
+            .helix_get("streams", &[("user_id", user_id.as_str())])
             .await?;
+
+        let stream_response: serde_json::Value = stream_response.json().await?;
 
         let stream = stream_response["data"]
             .as_array()
@@ -177,35 +204,25 @@ impl TwitchApi {
             .and_then(|s| s["game_name"].as_str())
             .map(str::to_string);
 
-        // Follower counts are independent of stream status. A failure here
-        // must not prevent live detection or overwrite an existing count.
+        // Follower counts are independent of stream status.
+        // A failure here must not prevent live detection or overwrite
+        // an existing follower count.
         let followers = match self
-            .http
-            .get(format!("{TWITCH_API}/channels/followers"))
-            .query(&[("broadcaster_id", user_id.as_str())])
-            .bearer_auth(&token)
-            .header("Client-Id", &self.client_id)
-            .send()
+            .helix_get(
+                "channels/followers",
+                &[("broadcaster_id", user_id.as_str())],
+            )
             .await
         {
-            Ok(response) if response.status().is_success() => {
-                match response.json::<serde_json::Value>().await {
-                    Ok(json) => json["total"].as_u64(),
-                    Err(error) => {
-                        eprintln!("[CreatorStats] Twitch follower response error: {error}");
-                        None
-                    }
+            Ok(response) => match response.json::<serde_json::Value>().await {
+                Ok(json) => json["total"].as_u64(),
+                Err(error) => {
+                    eprintln!("[CreatorStats] Twitch follower response error: {error}");
+                    None
                 }
-            }
-            Ok(response) => {
-                eprintln!(
-                    "[CreatorStats] Twitch follower request failed: HTTP {}",
-                    response.status()
-                );
-                None
-            }
+            },
             Err(error) => {
-                eprintln!("[CreatorStats] Twitch follower request error: {error}");
+                eprintln!("[CreatorStats] Twitch follower request failed: {error}");
                 None
             }
         };
