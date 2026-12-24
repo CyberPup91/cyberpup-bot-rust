@@ -29,6 +29,8 @@ futures = "0.3"
 plotters = { version = "0.3", default-features = false, features = ["bitmap_backend", "bitmap_encoder", "chrono", "line_series", "ttf"] }
 
 [profile.release]
+opt-level = 2
 strip = "symbols"
 lto = false
 codegen-units = 16
+incremental = true
